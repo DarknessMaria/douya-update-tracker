@@ -21,6 +21,7 @@ def now_cn():
 # ========== 配置 ==========
 YUQUE_URL = "https://www.yuque.com/douyamoli/2026/wt13txo97lyeqwk0"
 MINIGAME_DOC_URL = "https://www.yuque.com/douyamoli/2026/le9to5tanb17suuq"  # 魔力小游戏维护更新记录
+MINIGAME_SPLIT_DATE = "2026-12-03"  # 小游戏日志独立日：主日志自此起不再按关键词标记小游戏
 OUTPUT_DIR = "./dist"
 # ==========================
 
@@ -84,7 +85,7 @@ def fetch_doc_content(book_id, doc_id, referer=YUQUE_URL):
 def classify_item(text):
     """单条更新内容分类，返回标签列表"""
     tags = []
-    # 小游戏：家园农场、传奇之旅相关更新单独标记（历史记录在主日志中）
+    # 小游戏关键词：仅对12-03之前的历史主日志记录生效（见 generate_html 中的日期过滤）
     if any(kw in text for kw in ["家园农场", "传奇之旅"]):
         tags.append("小游戏")
     if any(kw in text for kw in ["修复", "修正", "异常", "错误", "失效", "无效", "重叠消失", "无法", "bug", "闪退", "崩溃", "挂端"]):
@@ -251,6 +252,8 @@ def merge_updates(*update_lists):
                 combined[d]["items"].extend(u["items"])
                 combined[d]["is_season"] = combined[d].get("is_season") or u.get("is_season", False)
                 combined[d]["is_minigame"] = combined[d].get("is_minigame") or u.get("is_minigame", False)
+                if u.get("is_minigame"):
+                    combined[d]["minigame_item_count"] = combined[d].get("minigame_item_count", 0) + len(u["items"])
                 if u.get("game") and "game" not in combined[d]:
                     combined[d]["game"] = u["game"]
             else:
@@ -259,6 +262,7 @@ def merge_updates(*update_lists):
                     rec["is_season"] = True
                 if u.get("is_minigame"):
                     rec["is_minigame"] = True
+                    rec["minigame_item_count"] = len(u["items"])
                 if u.get("game"):
                     rec["game"] = u["game"]
                 combined[d] = rec
@@ -409,6 +413,9 @@ def generate_html(updates):
 
         # 生成分类标签HTML
         tag_str = classify_date(u["items"], is_season, is_minigame)
+        # 12-03起：主日志（原地址）内容不再标记小游戏，标签仅来自小游戏更新日志
+        if not is_minigame and u["date"] >= MINIGAME_SPLIT_DATE and "小游戏" in tag_str:
+            tag_str = "/".join(t for t in tag_str.split("/") if t != "小游戏") or "优化"
         tag_html = ""
         for t in tag_str.split("/"):
             color = tag_colors.get(t, "#666")
@@ -773,11 +780,14 @@ def generate_html(updates):
             detailDiv.style.cssText = "display:none; margin-top:6px; padding:8px 12px; background:#f8f9fa; border-radius:6px; font-size:13px; color:#666; line-height:1.6; grid-column:1/-1;";
             const ol = document.createElement("ol");
             ol.style.cssText = "margin:0; padding-left:18px;";
-            data.items.forEach(content => {{
+            const mgTotal = data.minigame_item_count || (data.is_minigame ? data.items.length : 0);
+            const mgStart = data.items.length - mgTotal;
+            data.items.forEach((content, i) => {{
                 const li = document.createElement("li");
                 li.style.cssText = "margin:2px 0;";
                 li.textContent = content;
-                if (data.is_minigame || content.includes("家园农场") || content.includes("传奇之旅")) {{
+                // 小游戏角标：仅小游戏更新日志来源的条目，或12-03前主日志中含关键词的历史条目
+                if (i >= mgStart || (data.date < "2026-12-03" && (content.includes("家园农场") || content.includes("传奇之旅")))) {{
                     const badge = document.createElement("span");
                     badge.textContent = "小游戏";
                     badge.style.cssText = "display:inline-block; font-size:10px; padding:0 5px; margin-left:6px; border-radius:3px; background:#8b5cf615; color:#8b5cf6; font-weight:600; vertical-align:middle;";
