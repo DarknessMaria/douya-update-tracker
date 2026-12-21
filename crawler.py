@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 语雀更新记录爬虫 - 自动抓取最新更新数据并生成网页
-（触发构建 v2）
+（触发构建 v3：主游戏/小游戏折线分离，计时仅统计主游戏）
 """
 import re
 import json
@@ -314,58 +314,67 @@ def get_fallback_data():
     ]
     return merge_updates(main, minigame)
 
-def calculate_intervals(updates):
-    """计算相邻更新的间隔天数"""
-    for i in range(len(updates)):
-        if i == 0:
-            updates[i]["interval"] = None
-        else:
-            d1 = datetime.strptime(updates[i-1]["date"], "%Y-%m-%d")
-            d2 = datetime.strptime(updates[i]["date"], "%Y-%m-%d")
-            updates[i]["interval"] = (d2 - d1).days
-    return updates
-
 def generate_html(updates):
-    """生成最终的 HTML 文件"""
-    updates = calculate_intervals(updates)
+    """生成最终的 HTML 文件
+    - 折线图分两条线：主游戏更新一条线、小游戏更新一条线（时间轴为真实日期）
+    - 主页计时/统计仅基于主游戏更新
+    """
+    today = now_cn()
+    today_str = today.strftime("%Y-%m-%d")
+
+    # 拆分主游戏与小游戏序列（同日合并的记录可同时属于两个序列）
+    main_records = []   # 含主日志条目的记录
+    mg_records = []     # 含小游戏条目的记录
+    for u in updates:
+        mg_count = u.get("minigame_item_count", 0)
+        if mg_count < len(u["items"]):
+            main_records.append(u)
+        if mg_count > 0:
+            mg_records.append(u)
+
+    def _ts(date_str):
+        """日期 -> 毫秒时间戳（中国时区零点）"""
+        return int(datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=CN_TZ).timestamp() * 1000)
+
+    # 主游戏折线点（x=日期， y=距上一次主游戏更新的间隔）
+    main_pts = []
+    main_pt_colors = []
+    main_pt_sizes = []
+    main_interval = {}   # date -> 距上一次主游戏更新的天数
+    for i in range(1, len(main_records)):
+        d1 = datetime.strptime(main_records[i-1]["date"], "%Y-%m-%d")
+        d2 = datetime.strptime(main_records[i]["date"], "%Y-%m-%d")
+        days = (d2 - d1).days
+        main_interval[main_records[i]["date"]] = days
+        main_pts.append({"x": _ts(main_records[i]["date"]), "y": days})
+        main_pt_colors.append("#f59e0b" if main_records[i].get("is_season") else "#667eea")
+        main_pt_sizes.append(6)
+    # 主游戏折线终点：今天（等待中）
+    today_ts = int(today.timestamp() * 1000)
+    days_since_main = (today - datetime.strptime(main_records[-1]["date"], "%Y-%m-%d").replace(tzinfo=CN_TZ)).days
+    main_pts.append({"x": today_ts, "y": days_since_main})
+    main_pt_colors.append("#e74c3c")
+    main_pt_sizes.append(8)
+
+    # 小游戏折线点（仅小游戏自己的更新间隔，无"今天"端点）
+    mg_pts = []
+    mg_interval = {}     # date -> 距上一次小游戏更新的天数
+    for i in range(1, len(mg_records)):
+        d1 = datetime.strptime(mg_records[i-1]["date"], "%Y-%m-%d")
+        d2 = datetime.strptime(mg_records[i]["date"], "%Y-%m-%d")
+        days = (d2 - d1).days
+        mg_interval[mg_records[i]["date"]] = days
+        mg_pts.append({"x": _ts(mg_records[i]["date"]), "y": days})
 
     # 读取 Git commit hash
     git_sha = os.environ.get("GITHUB_SHA", "")
     version = f"{git_sha[:7]}" if git_sha else "local"
 
-    # 准备图表数据
-    chart_labels = []
-    chart_data = []
-    chart_colors = []
-    chart_sizes = []
-
-    for i in range(1, len(updates)):
-        curr = updates[i]["date"][5:]
-        chart_labels.append(curr)
-        chart_data.append(updates[i]["interval"])
-        if updates[i].get("is_season"):
-            chart_colors.append("#f59e0b")
-        elif updates[i].get("is_minigame"):
-            chart_colors.append("#8b5cf6")
-        else:
-            chart_colors.append("#667eea")
-        chart_sizes.append(6)
-
-    # 最后一个数据点：到今天的间隔
-    last_date = datetime.strptime(updates[-1]["date"], "%Y-%m-%d").replace(tzinfo=CN_TZ)
-    today = now_cn()
-    days_since = (today - last_date).days
-    today_label = today.strftime("%m-%d")
-    chart_labels.append(today_label)
-    chart_data.append(days_since)
-    chart_colors.append("#e74c3c")
-    chart_sizes.append(8)
-
-    # 统计数据
-    intervals_only = [u["interval"] for u in updates[1:]]
-    avg_interval = round(sum(intervals_only) / len(intervals_only), 1) if intervals_only else 0
-    min_interval = min(intervals_only) if intervals_only else 0
-    max_interval = max(intervals_only) if intervals_only else 0
+    # 统计（仅主游戏）
+    main_intervals_only = [p["y"] for p in main_pts[:-1]]
+    avg_interval = round(sum(main_intervals_only) / len(main_intervals_only), 1) if main_intervals_only else 0
+    min_interval = min(main_intervals_only) if main_intervals_only else 0
+    max_interval = max(main_intervals_only) if main_intervals_only else 0
 
     # 生成分类标签颜色映射
     tag_colors = {
@@ -379,7 +388,6 @@ def generate_html(updates):
     # 生成明细列表HTML - 倒序排列，带分类标签
     list_html = ""
 
-    today_str = today.strftime("%Y-%m-%d")
     list_html += f'''
         <div class="update-item now-item">
             <span class="update-date"><span id="todayListDate"></span>（今天）</span>
@@ -391,11 +399,17 @@ def generate_html(updates):
         u = updates[i]
         is_season = u.get("is_season", False)
         is_minigame = u.get("is_minigame", False)
+        mg_count = u.get("minigame_item_count", 0)
+        has_main_part = mg_count < len(u["items"])
 
-        if i == 0:
-            interval_str = '<span style="color:#999;">首次</span>'
+        # 间隔：主日志部分按主游戏序列计，纯小游戏记录按小游戏序列计
+        if has_main_part:
+            iv = main_interval.get(u["date"])
+            interval_str = '<span style="color:#999;">首次</span>' if iv is None else f'<span class="days">{iv} 天</span>'
         else:
-            interval_str = f'<span class="days">{u["interval"]} 天</span>'
+            iv = mg_interval.get(u["date"])
+            interval_str = '<span style="color:#999;">首次</span>' if iv is None else f'<span class="days" style="color:#8b5cf6;">{iv} 天</span>'
+
         if is_season:
             summary = "S2赛季开启 版本内容更新"
             if len(u["items"]) > 1:
@@ -439,10 +453,12 @@ def generate_html(updates):
             </div>'''
 
     updates_json = json.dumps(updates, ensure_ascii=False)
-    chart_labels_json = json.dumps(chart_labels, ensure_ascii=False)
-    chart_data_json = json.dumps(chart_data)
-    chart_colors_json = json.dumps(chart_colors)
-    chart_sizes_json = json.dumps(chart_sizes)
+    main_pts_json = json.dumps(main_pts)
+    mg_pts_json = json.dumps(mg_pts)
+    main_pt_colors_json = json.dumps(main_pt_colors)
+    main_pt_sizes_json = json.dumps(main_pt_sizes)
+    x_min = _ts(updates[0]["date"])
+    last_main_date_json = json.dumps(main_records[-1]["date"])
 
     html = f'''<!DOCTYPE html>
 <html lang="zh-CN">
@@ -491,7 +507,7 @@ def generate_html(updates):
         .current-date .date-value {{ font-weight: 600; color: #2c3e50; }}
         .stats-bar {{
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+            grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
             gap: 15px;
             margin-bottom: 25px;
         }}
@@ -510,6 +526,7 @@ def generate_html(updates):
         }}
         .stat-card.highlight .stat-label {{ color: rgba(255,255,255,0.8); }}
         .stat-card.highlight .stat-value {{ color: #fff; }}
+        .stat-card.mg {{ border-top: 3px solid #8b5cf6; }}
         .stat-label {{ font-size: 13px; color: #999; margin-bottom: 6px; }}
         .stat-value {{ font-size: 28px; font-weight: 700; color: #2c3e50; }}
         .chart-container {{
@@ -620,32 +637,6 @@ def generate_html(updates):
             box-shadow: 0 1px 4px rgba(0,0,0,0.04);
         }}
         .sync-info .last-sync {{ color: #667eea; font-weight: 500; }}
-        .detail-toggle {{
-            display: inline-block;
-            margin-top: 8px;
-            font-size: 12px;
-            color: #667eea;
-            cursor: pointer;
-            text-decoration: underline;
-        }}
-        .detail-content {{
-            display: none;
-            margin-top: 8px;
-            padding: 10px;
-            background: #f8f9fa;
-            border-radius: 8px;
-            font-size: 13px;
-            color: #666;
-            line-height: 1.6;
-        }}
-        .detail-content.active {{ display: block; }}
-        .detail-content ol {{
-            margin: 0;
-            padding-left: 20px;
-        }}
-        .detail-content li {{
-            margin: 3px 0;
-        }}
         .footer {{
             text-align: center;
             margin-top: 30px;
@@ -668,7 +659,7 @@ def generate_html(updates):
     <div class="container">
         <div class="header">
             <h1>豆芽魔力 更新间隔统计</h1>
-            <p class="subtitle">统计每次维护更新之间的间隔天数（含小游戏更新）</p>
+            <p class="subtitle">统计每次维护更新之间的间隔天数（折线已按主游戏 / 小游戏分开）</p>
         </div>
 
         <div class="sync-info">
@@ -684,8 +675,12 @@ def generate_html(updates):
 
         <div class="stats-bar">
             <div class="stat-card">
-                <div class="stat-label">总更新次数</div>
-                <div class="stat-value">{len(updates)}</div>
+                <div class="stat-label">主游戏更新次数</div>
+                <div class="stat-value">{len(main_records)}</div>
+            </div>
+            <div class="stat-card mg">
+                <div class="stat-label">小游戏更新次数</div>
+                <div class="stat-value" style="color:#8b5cf6;">{len(mg_records)}</div>
             </div>
             <div class="stat-card">
                 <div class="stat-label">平均间隔</div>
@@ -700,7 +695,7 @@ def generate_html(updates):
                 <div class="stat-value">{max_interval} 天</div>
             </div>
             <div class="stat-card highlight">
-                <div class="stat-label">距上次更新已</div>
+                <div class="stat-label">距上次主游戏更新已</div>
                 <div class="stat-value" id="daysSinceUpdate">--</div>
             </div>
         </div>
@@ -713,7 +708,7 @@ def generate_html(updates):
         </div>
 
         <div class="update-list">
-            <h3>更新记录明细（点击日期查看详情）</h3>
+            <h3>更新记录明细（主游戏 {len(main_records)} 次 · 小游戏 {len(mg_records)} 次，点击日期查看详情）</h3>
             <div id="updateList">{list_html}</div>
         </div>
 
@@ -725,10 +720,11 @@ def generate_html(updates):
 
     <script>
         const updates = {updates_json};
-        const chartLabels = {chart_labels_json};
-        const chartData = {chart_data_json};
-        const chartColors = {chart_colors_json};
-        const chartSizes = {chart_sizes_json};
+        const mainData = {main_pts_json};
+        const mgData = {mg_pts_json};
+        const mainPointColors = {main_pt_colors_json};
+        const mainPointSizes = {main_pt_sizes_json};
+        const todayTs = mainData[mainData.length - 1].x;
         const CN_OFFSET = 8 * 60 * 60 * 1000;
 
         function getCNDate(date) {{
@@ -736,7 +732,8 @@ def generate_html(updates):
             return new Date(utc + CN_OFFSET);
         }}
 
-        const lastUpdateDate = getCNDate(new Date(updates[updates.length - 1].date + "T00:00:00+08:00"));
+        // 计时仅基于主游戏最后一次更新
+        const lastUpdateDate = getCNDate(new Date({last_main_date_json} + "T00:00:00+08:00"));
 
         function getDaysDiff(date1, date2) {{
             const d1 = new Date(date1.getFullYear(), date1.getMonth(), date1.getDate());
@@ -813,29 +810,54 @@ def generate_html(updates):
         gradient.addColorStop(0, "rgba(102, 126, 234, 0.2)");
         gradient.addColorStop(1, "rgba(102, 126, 234, 0.02)");
 
+        function tsToLabel(ts) {{
+            const d = getCNDate(new Date(ts));
+            const m = String(d.getMonth() + 1).padStart(2, "0");
+            const day = String(d.getDate()).padStart(2, "0");
+            return `${{m}}-${{day}}`;
+        }}
+
         new Chart(ctx, {{
             type: "line",
             data: {{
-                labels: chartLabels,
-                datasets: [{{
-                    label: "间隔天数",
-                    data: chartData,
-                    borderColor: "#667eea",
-                    backgroundColor: gradient,
-                    fill: true,
-                    tension: 0.3,
-                    pointBackgroundColor: chartColors,
-                    pointBorderColor: chartColors,
-                    pointRadius: chartSizes,
-                    pointHoverRadius: 10,
-                    borderWidth: 2.5
-                }}]
+                datasets: [
+                    {{
+                        label: "主游戏更新",
+                        data: mainData,
+                        borderColor: "#667eea",
+                        backgroundColor: gradient,
+                        fill: true,
+                        tension: 0.3,
+                        pointBackgroundColor: mainPointColors,
+                        pointBorderColor: mainPointColors,
+                        pointRadius: mainPointSizes,
+                        pointHoverRadius: 10,
+                        borderWidth: 2.5
+                    }},
+                    {{
+                        label: "小游戏更新",
+                        data: mgData,
+                        borderColor: "#8b5cf6",
+                        backgroundColor: "rgba(139, 92, 246, 0.08)",
+                        fill: true,
+                        tension: 0.3,
+                        pointBackgroundColor: "#8b5cf6",
+                        pointBorderColor: "#8b5cf6",
+                        pointRadius: 6,
+                        pointHoverRadius: 10,
+                        borderWidth: 2.5
+                    }}
+                ]
             }},
             options: {{
                 responsive: true,
                 maintainAspectRatio: false,
                 plugins: {{
-                    legend: {{ display: false }},
+                    legend: {{
+                        display: true,
+                        position: "top",
+                        labels: {{ usePointStyle: true, font: {{ size: 12 }} }}
+                    }},
                     tooltip: {{
                         backgroundColor: "rgba(0,0,0,0.8)",
                         titleFont: {{ size: 13 }},
@@ -843,8 +865,14 @@ def generate_html(updates):
                         padding: 12,
                         cornerRadius: 8,
                         callbacks: {{
+                            title: function(items) {{
+                                return tsToLabel(items[0].parsed.x);
+                            }},
                             label: function(context) {{
-                                if (context.dataIndex === chartData.length - 1) {{
+                                if (context.datasetIndex === 1) {{
+                                    return "小游戏间隔 " + context.parsed.y + " 天";
+                                }}
+                                if (context.parsed.x === todayTs) {{
                                     return "已等待 " + context.parsed.y + " 天（未更新）";
                                 }}
                                 return "间隔 " + context.parsed.y + " 天";
@@ -863,11 +891,16 @@ def generate_html(updates):
                         grid: {{ color: "rgba(0,0,0,0.05)" }}
                     }},
                     x: {{
+                        type: "linear",
+                        min: {x_min},
+                        max: todayTs,
                         grid: {{ display: false }},
                         ticks: {{
                             font: {{ size: 11 }},
-                            maxRotation: 45,
-                            minRotation: 30
+                            maxTicksLimit: 14,
+                            callback: function(value) {{
+                                return tsToLabel(value);
+                            }}
                         }}
                     }}
                 }},
@@ -878,19 +911,20 @@ def generate_html(updates):
             }},
             plugins: [{{
                 afterDatasetsDraw: function(chart) {{
-                    const ctx = chart.ctx;
+                    const c = chart.ctx;
                     chart.data.datasets.forEach((dataset, i) => {{
                         const meta = chart.getDatasetMeta(i);
                         meta.data.forEach((point, index) => {{
-                            const value = dataset.data[index];
-                            const isLast = index === chartData.length - 1;
-                            ctx.save();
-                            ctx.font = isLast ? "bold 13px sans-serif" : "bold 12px sans-serif";
-                            ctx.fillStyle = isLast ? "#e74c3c" : "#555";
-                            ctx.textAlign = "center";
-                            ctx.textBaseline = "bottom";
-                            ctx.fillText(value + "天", point.x, point.y - 12);
-                            ctx.restore();
+                            const raw = dataset.data[index];
+                            if (!raw || raw.y === null || raw.y === undefined) return;
+                            const isLast = i === 0 && raw.x === todayTs;
+                            c.save();
+                            c.font = isLast ? "bold 13px sans-serif" : "bold 12px sans-serif";
+                            c.fillStyle = i === 1 ? "#8b5cf6" : (isLast ? "#e74c3c" : "#555");
+                            c.textAlign = "center";
+                            c.textBaseline = "bottom";
+                            c.fillText(raw.y + "天", point.x, point.y - 12);
+                            c.restore();
                         }});
                     }});
                 }}
@@ -905,9 +939,9 @@ def generate_html(updates):
         f.write(html)
 
     print(f"[成功] 已生成 {OUTPUT_DIR}/index.html")
-    print(f"  - 共 {len(updates)} 条更新记录")
-    print(f"  - 平均间隔: {avg_interval} 天")
-    print(f"  - 距上次更新已 {days_since} 天")
+    print(f"  - 主游戏 {len(main_records)} 条，小游戏 {len(mg_records)} 条")
+    print(f"  - 平均间隔: {avg_interval} 天（主游戏）")
+    print(f"  - 距上次主游戏更新已 {days_since_main} 天")
 
 def main():
     print(f"[{now_cn().strftime('%Y-%m-%d %H:%M:%S')}] 开始抓取语雀数据...")
