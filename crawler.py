@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 语雀更新记录爬虫 - 自动抓取最新更新数据并生成网页
-（触发构建 v3：主游戏/小游戏折线分离，计时仅统计主游戏）
+（触发构建 v4：小游戏折线增加"今天"端点，显示小游戏已等待天数）
 """
 import re
 import json
@@ -317,6 +317,7 @@ def get_fallback_data():
 def generate_html(updates):
     """生成最终的 HTML 文件
     - 折线图分两条线：主游戏更新一条线、小游戏更新一条线（时间轴为真实日期）
+    - 两条线终点均为"今天"：显示各自距上次更新已等待的天数
     - 主页计时/统计仅基于主游戏更新
     """
     today = now_cn()
@@ -356,8 +357,10 @@ def generate_html(updates):
     main_pt_colors.append("#e74c3c")
     main_pt_sizes.append(8)
 
-    # 小游戏折线点（仅小游戏自己的更新间隔，无"今天"端点）
+    # 小游戏折线点（仅小游戏自己的更新间隔，终点为"今天"显示已等待天数）
     mg_pts = []
+    mg_pt_colors = []
+    mg_pt_sizes = []
     mg_interval = {}     # date -> 距上一次小游戏更新的天数
     for i in range(1, len(mg_records)):
         d1 = datetime.strptime(mg_records[i-1]["date"], "%Y-%m-%d")
@@ -365,6 +368,14 @@ def generate_html(updates):
         days = (d2 - d1).days
         mg_interval[mg_records[i]["date"]] = days
         mg_pts.append({"x": _ts(mg_records[i]["date"]), "y": days})
+        mg_pt_colors.append("#8b5cf6")
+        mg_pt_sizes.append(6)
+    # 小游戏折线终点：今天（等待中）
+    if mg_records:
+        days_since_mg = (today - datetime.strptime(mg_records[-1]["date"], "%Y-%m-%d").replace(tzinfo=CN_TZ)).days
+        mg_pts.append({"x": today_ts, "y": days_since_mg})
+        mg_pt_colors.append("#e74c3c")
+        mg_pt_sizes.append(8)
 
     # 读取 Git commit hash
     git_sha = os.environ.get("GITHUB_SHA", "")
@@ -457,6 +468,8 @@ def generate_html(updates):
     mg_pts_json = json.dumps(mg_pts)
     main_pt_colors_json = json.dumps(main_pt_colors)
     main_pt_sizes_json = json.dumps(main_pt_sizes)
+    mg_pt_colors_json = json.dumps(mg_pt_colors)
+    mg_pt_sizes_json = json.dumps(mg_pt_sizes)
     x_min = _ts(updates[0]["date"])
     last_main_date_json = json.dumps(main_records[-1]["date"])
 
@@ -724,6 +737,8 @@ def generate_html(updates):
         const mgData = {mg_pts_json};
         const mainPointColors = {main_pt_colors_json};
         const mainPointSizes = {main_pt_sizes_json};
+        const mgPointColors = {mg_pt_colors_json};
+        const mgPointSizes = {mg_pt_sizes_json};
         const todayTs = mainData[mainData.length - 1].x;
         const CN_OFFSET = 8 * 60 * 60 * 1000;
 
@@ -841,9 +856,9 @@ def generate_html(updates):
                         backgroundColor: "rgba(139, 92, 246, 0.08)",
                         fill: true,
                         tension: 0.3,
-                        pointBackgroundColor: "#8b5cf6",
-                        pointBorderColor: "#8b5cf6",
-                        pointRadius: 6,
+                        pointBackgroundColor: mgPointColors,
+                        pointBorderColor: mgPointColors,
+                        pointRadius: mgPointSizes,
                         pointHoverRadius: 10,
                         borderWidth: 2.5
                     }}
@@ -870,6 +885,9 @@ def generate_html(updates):
                             }},
                             label: function(context) {{
                                 if (context.datasetIndex === 1) {{
+                                    if (context.parsed.x === todayTs) {{
+                                        return "小游戏已等待 " + context.parsed.y + " 天（未更新）";
+                                    }}
                                     return "小游戏间隔 " + context.parsed.y + " 天";
                                 }}
                                 if (context.parsed.x === todayTs) {{
@@ -917,10 +935,10 @@ def generate_html(updates):
                         meta.data.forEach((point, index) => {{
                             const raw = dataset.data[index];
                             if (!raw || raw.y === null || raw.y === undefined) return;
-                            const isLast = i === 0 && raw.x === todayTs;
+                            const isLast = raw.x === todayTs;
                             c.save();
                             c.font = isLast ? "bold 13px sans-serif" : "bold 12px sans-serif";
-                            c.fillStyle = i === 1 ? "#8b5cf6" : (isLast ? "#e74c3c" : "#555");
+                            c.fillStyle = isLast ? "#e74c3c" : (i === 1 ? "#8b5cf6" : "#555");
                             c.textAlign = "center";
                             c.textBaseline = "bottom";
                             c.fillText(raw.y + "天", point.x, point.y - 12);
@@ -942,6 +960,8 @@ def generate_html(updates):
     print(f"  - 主游戏 {len(main_records)} 条，小游戏 {len(mg_records)} 条")
     print(f"  - 平均间隔: {avg_interval} 天（主游戏）")
     print(f"  - 距上次主游戏更新已 {days_since_main} 天")
+    if mg_records:
+        print(f"  - 距上次小游戏更新已 {days_since_mg} 天")
 
 def main():
     print(f"[{now_cn().strftime('%Y-%m-%d %H:%M:%S')}] 开始抓取语雀数据...")
