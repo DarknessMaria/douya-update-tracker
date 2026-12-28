@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 语雀更新记录爬虫 - 自动抓取最新更新数据并生成网页
-（触发构建 v4：小游戏折线增加"今天"端点，显示小游戏已等待天数）
+（触发构建 v5：小游戏折线改绿色#10b981，终点不再用红色）
 """
 import re
 import json
@@ -368,13 +368,13 @@ def generate_html(updates):
         days = (d2 - d1).days
         mg_interval[mg_records[i]["date"]] = days
         mg_pts.append({"x": _ts(mg_records[i]["date"]), "y": days})
-        mg_pt_colors.append("#8b5cf6")
+        mg_pt_colors.append("#10b981")
         mg_pt_sizes.append(6)
-    # 小游戏折线终点：今天（等待中）
+    # 小游戏折线终点：今天（等待中）—— 保持绿色，不用红色
     if mg_records:
         days_since_mg = (today - datetime.strptime(mg_records[-1]["date"], "%Y-%m-%d").replace(tzinfo=CN_TZ)).days
         mg_pts.append({"x": today_ts, "y": days_since_mg})
-        mg_pt_colors.append("#e74c3c")
+        mg_pt_colors.append("#10b981")
         mg_pt_sizes.append(8)
 
     # 读取 Git commit hash
@@ -852,8 +852,8 @@ def generate_html(updates):
                     {{
                         label: "小游戏更新",
                         data: mgData,
-                        borderColor: "#8b5cf6",
-                        backgroundColor: "rgba(139, 92, 246, 0.08)",
+                        borderColor: "#10b981",
+                        backgroundColor: "rgba(16, 185, 129, 0.08)",
                         fill: true,
                         tension: 0.3,
                         pointBackgroundColor: mgPointColors,
@@ -938,7 +938,7 @@ def generate_html(updates):
                             const isLast = raw.x === todayTs;
                             c.save();
                             c.font = isLast ? "bold 13px sans-serif" : "bold 12px sans-serif";
-                            c.fillStyle = isLast ? "#e74c3c" : (i === 1 ? "#8b5cf6" : "#555");
+                            c.fillStyle = i === 1 ? "#10b981" : (isLast ? "#e74c3c" : "#555");
                             c.textAlign = "center";
                             c.textBaseline = "bottom";
                             c.fillText(raw.y + "天", point.x, point.y - 12);
